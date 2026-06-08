@@ -22,6 +22,7 @@
   <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"
           integrity="sha384-GJqSu7vueQ9qN0E9yLPb3Wtpd7OrgK8KmYzC8T1IysG1bcvxvIO4qtYR/D3A991F"
           crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/microsoft-cognitiveservices-speech-sdk@1.42.0/distrib/browser/microsoft.cognitiveservices.speech.sdk.bundle-min.js"></script>
   <style>
     :root {
       --bg: #0f0f11;
@@ -100,11 +101,12 @@
       padding: 6px 10px;
       border-radius: 8px;
       font-size: 12px;
-      width: 240px;
+      width: 180px;
       outline: none;
       font-family: monospace;
       transition: border-color 0.2s;
     }
+    .api-inline input.short { width: 100px; font-family: inherit; }
     .api-inline input:focus { border-color: var(--accent); }
 
     /* ── Layout ── */
@@ -397,8 +399,10 @@
   </div>
 
   <div class="api-inline">
-    <label>ElevenLabs API Key</label>
-    <input type="password" id="api-key" placeholder="sk-…" autocomplete="off" />
+    <label>Azure Key</label>
+    <input type="password" id="azure-key" placeholder="Key…" autocomplete="off" />
+    <label>Region</label>
+    <input type="text" id="azure-region" placeholder="westeurope" autocomplete="off" class="short" />
   </div>
 </header>
 
@@ -452,27 +456,9 @@
       <!-- Sliders -->
       <div class="sliders-grid">
         <div class="slider-item">
-          <label>Stabilität <span id="stab-val">50%</span></label>
-          <input type="range" id="stability" min="0" max="100" value="50">
+          <label>Geschwindigkeit <span id="speed-val">1.0×</span></label>
+          <input type="range" id="speed-slider" min="50" max="200" value="100" step="5">
         </div>
-        <div class="slider-item">
-          <label>Ähnlichkeit <span id="sim-val">75%</span></label>
-          <input type="range" id="similarity" min="0" max="100" value="75">
-        </div>
-        <div class="slider-item">
-          <label>Style <span id="style-val">30%</span></label>
-          <input type="range" id="style-exagg" min="0" max="100" value="30">
-        </div>
-      </div>
-
-      <!-- Model -->
-      <div class="model-row">
-        <label>Modell</label>
-        <select id="model-select">
-          <option value="eleven_multilingual_v2">Multilingual v2 (DE/EN/…)</option>
-          <option value="eleven_turbo_v2_5">Turbo v2.5 (schnell)</option>
-          <option value="eleven_flash_v2_5">Flash v2.5 (günstig)</option>
-        </select>
       </div>
 
       <!-- Play controls -->
@@ -540,17 +526,15 @@
 </div>
 
 <script>
-// ── Voices (hardcoded premade IDs — free on all plans) ──
+// ── Azure Voices ──
 const VOICES = [
-  { id: 'EXAVITQu4vr4xnSDxMaL', name: 'Sarah',    desc: 'Warm · Klar' },
-  { id: 'TX3LPaxmHKxFdv7VOQHJ', name: 'Liam',     desc: 'Lebendig · Jung' },
-  { id: 'pqHfZKP75CvOlQylNhV4', name: 'Bill',     desc: 'Tief · Souverän' },
-  { id: 'XB0fDUnXU5powFXDhCwa', name: 'Charlotte',desc: 'Ausdrucksstark' },
-  { id: 'iP95p4xoKVk53GoZ742B', name: 'Chris',    desc: 'Casual · Direkt' },
-  { id: 'cgSgspJ2msm6clMCkdW9', name: 'Jessica',  desc: 'Enthusiastisch' },
+  { id: 'de-CH-LeniNeural',    name: 'Leni',    desc: 'de-CH · Weiblich' },
+  { id: 'de-CH-JanNeural',     name: 'Jan',     desc: 'de-CH · Männlich' },
+  { id: 'de-DE-KatjaNeural',   name: 'Katja',   desc: 'de-DE · Weiblich' },
+  { id: 'de-DE-ConradNeural',  name: 'Conrad',  desc: 'de-DE · Männlich' },
 ];
 
-let selectedVoiceId = VOICES[0].id;
+let selectedVoiceName = localStorage.getItem('az_voice') || VOICES[0].id;
 let audioEl = new Audio();
 let rafId = null;
 let isPlaying = false;
@@ -562,7 +546,8 @@ let currentChunkIdx = 0;
 let abortController = null;
 
 // ── DOM refs ──
-const apiKeyInput   = document.getElementById('api-key');
+const apiKeyInput   = document.getElementById('azure-key');
+const azureRegionInput = document.getElementById('azure-region');
 const textInput     = document.getElementById('text-input');
 const readerOutput  = document.getElementById('reader-output');
 const playBtn       = document.getElementById('play-btn');
@@ -585,31 +570,33 @@ const imgPreviewWrap= document.getElementById('img-preview-wrap');
 const imgPreview    = document.getElementById('img-preview');
 const voiceGrid     = document.getElementById('voice-grid');
 
-// Restore API key
-const savedKey = localStorage.getItem('el_api_key');
+// Restore Azure credentials
+const savedKey = localStorage.getItem('az_key');
+const savedRegion = localStorage.getItem('az_region');
 if (savedKey) apiKeyInput.value = savedKey;
-apiKeyInput.addEventListener('input', () => {
-  localStorage.setItem('el_api_key', apiKeyInput.value.trim());
-});
+if (savedRegion) azureRegionInput.value = savedRegion;
+apiKeyInput.addEventListener('input', () => localStorage.setItem('az_key', apiKeyInput.value.trim()));
+azureRegionInput.addEventListener('input', () => localStorage.setItem('az_region', azureRegionInput.value.trim()));
 
 // ── Build voice grid ──
 VOICES.forEach(v => {
   const card = document.createElement('div');
-  card.className = 'voice-card' + (v.id === selectedVoiceId ? ' selected' : '');
+  card.className = 'voice-card' + (v.id === selectedVoiceName ? ' selected' : '');
   card.innerHTML = `<div class="voice-name">${v.name}</div><div class="voice-desc">${v.desc}</div>`;
   card.addEventListener('click', () => {
     document.querySelectorAll('.voice-card').forEach(c => c.classList.remove('selected'));
     card.classList.add('selected');
-    selectedVoiceId = v.id;
+    selectedVoiceName = v.id;
+    localStorage.setItem('az_voice', v.id);
   });
   voiceGrid.appendChild(card);
 });
 
-// ── Sliders ──
-[['stability','stab-val'],['similarity','sim-val'],['style-exagg','style-val']].forEach(([id, valId]) => {
-  const el = document.getElementById(id);
-  const vl = document.getElementById(valId);
-  el.addEventListener('input', () => vl.textContent = el.value + '%');
+// ── Speed slider ──
+const speedSlider = document.getElementById('speed-slider');
+const speedVal = document.getElementById('speed-val');
+speedSlider.addEventListener('input', () => {
+  speedVal.textContent = (speedSlider.value / 100).toFixed(1) + '×';
 });
 
 // ── Word count ──
@@ -748,29 +735,63 @@ function syncHighlight() {
   rafId = requestAnimationFrame(syncHighlight);
 }
 
-// ── ElevenLabs call ──
-async function callEL(text) {
-  const key = apiKeyInput.value.trim();
-  const res = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${selectedVoiceId}/with-timestamps`, {
-    method: 'POST',
-    signal: abortController.signal,
-    headers: { 'xi-api-key': key, 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      text,
-      model_id: document.getElementById('model-select').value,
-      voice_settings: {
-        stability:        document.getElementById('stability').value / 100,
-        similarity_boost: document.getElementById('similarity').value / 100,
-        style:            document.getElementById('style-exagg').value / 100,
-        use_speaker_boost: true,
+// ── XML escape for SSML ──
+function escapeXml(s) {
+  return s.replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&apos;'}[c]));
+}
+
+// ── Azure TTS call ──
+function callAzure(text, wordOffset) {
+  return new Promise((resolve, reject) => {
+    const key = apiKeyInput.value.trim();
+    const region = azureRegionInput.value.trim() || 'westeurope';
+    if (!key) return reject(new Error('Bitte Azure API Key eingeben'));
+
+    const speechConfig = SpeechSDK.SpeechConfig.fromSubscription(key, region);
+    speechConfig.speechSynthesisVoiceName = selectedVoiceName;
+    speechConfig.speechSynthesisOutputFormat =
+      SpeechSDK.SpeechSynthesisOutputFormat.Audio16Khz128KBitRateMonoMp3;
+
+    const synthesizer = new SpeechSDK.SpeechSynthesizer(speechConfig, null);
+    const boundaries = [];
+
+    synthesizer.wordBoundary = (s, e) => {
+      if (e.boundaryType === SpeechSDK.SpeechSynthesisBoundaryType.Word) {
+        boundaries.push(e.audioOffset / 10000000);
       }
-    })
+    };
+
+    const abortHandler = () => { synthesizer.close(); reject(new DOMException('Aborted', 'AbortError')); };
+    if (abortController?.signal?.aborted) return abortHandler();
+    abortController?.signal?.addEventListener('abort', abortHandler, { once: true });
+
+    const lang = selectedVoiceName.startsWith('de-CH') ? 'de-CH' : 'de-DE';
+    const rateOffset = speedSlider.value - 100;
+    const rateAttr = rateOffset >= 0 ? `+${rateOffset}%` : `${rateOffset}%`;
+    const ssml = `<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="${escapeXml(lang)}">` +
+      `<voice name="${escapeXml(selectedVoiceName)}"><prosody rate="${rateAttr}">${escapeXml(text)}</prosody></voice></speak>`;
+
+    synthesizer.speakSsmlAsync(ssml, result => {
+      abortController?.signal?.removeEventListener('abort', abortHandler);
+      synthesizer.close();
+      if (result.reason === SpeechSDK.ResultReason.SynthesizingAudioCompleted) {
+        const timings = [];
+        let azIdx = 0;
+        text.split(/(\s+)/).forEach(tok => {
+          if (/^\s+$/.test(tok)) return;
+          if (azIdx < boundaries.length) timings.push({ start: boundaries[azIdx++], wordIdx: wordOffset });
+          wordOffset++;
+        });
+        resolve({ audioData: result.audioData, timings, wordOffset });
+      } else {
+        reject(new Error(result.errorDetails || `Azure Fehler ${result.reason}`));
+      }
+    }, err => {
+      abortController?.signal?.removeEventListener('abort', abortHandler);
+      synthesizer.close();
+      reject(new Error(String(err)));
+    });
   });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    throw new Error(err?.detail?.message || `API Fehler ${res.status}`);
-  }
-  return res.json();
 }
 
 // ── Sequential chunk playback ──
@@ -792,7 +813,7 @@ function playChunk(idx) {
 // ── Main speak ──
 async function speak() {
   const key = apiKeyInput.value.trim();
-  if (!key) { setStatus('Bitte API Key eingeben', 'error'); return; }
+  if (!key) { setStatus('Bitte Azure API Key eingeben', 'error'); return; }
   const text = textInput.value.trim();
   if (!text) { setStatus('Kein Text vorhanden', 'error'); return; }
 
@@ -807,7 +828,7 @@ async function speak() {
   try {
     words = Array.from(buildWords(text));
     wordMap = new Array(words.length).fill(null);
-    words.forEach(w => { wordMap[+w.dataset.idx] = w; });
+    words.forEach(w => { const i = parseInt(w.dataset.idx, 10); if (!isNaN(i)) wordMap[i] = w; });
     totalWordCount = words.length;
     lastActiveIdx = -1;
 
@@ -817,29 +838,13 @@ async function speak() {
       if (cancelled) return;
       setStatus(`Generiere ${i + 1} / ${chunks.length}…`);
 
-      const data = await callEL(chunks[i]);
+      const data = await callAzure(chunks[i], wordOffset);
       if (cancelled) return;
 
-      // Map character alignment → per-chunk word timings (no cumulative offset needed)
-      const starts = data.alignment?.character_start_times_seconds || [];
-      const tokens = chunks[i].split(/(\s+)/);
-      let ci = 0;
-      const timings = [];
-
-      tokens.forEach(tok => {
-        if (/^\s+$/.test(tok)) { ci += tok.length; return; }
-        let startTime = null;
-        for (let k = ci; k < ci + tok.length && k < starts.length; k++) {
-          if (starts[k] != null) { startTime = starts[k]; break; }
-        }
-        if (startTime !== null) timings.push({ start: startTime, wordIdx: wordOffset });
-        ci += tok.length;
-        wordOffset++;
-      });
-
-      chunkTimings.push(timings);
+      wordOffset = data.wordOffset;
+      chunkTimings.push(data.timings);
       chunkBlobUrls.push(URL.createObjectURL(
-        new Blob([Uint8Array.from(atob(data.audio_base64), c => c.charCodeAt(0))], { type: 'audio/mpeg' })
+        new Blob([data.audioData], { type: 'audio/mpeg' })
       ));
     }
 
@@ -852,8 +857,6 @@ async function speak() {
     playChunk(0);
 
   } catch (e) {
-    if (e.name === 'AbortError') return;
-    setStatus(e.message, 'error');
     audioEl.pause();
     audioEl.removeAttribute('src');
     audioEl.load();
@@ -861,6 +864,7 @@ async function speak() {
     chunkBlobUrls = [];
     chunkTimings = [];
     currentChunkIdx = 0;
+    if (e.name !== 'AbortError') setStatus(e.message, 'error');
   } finally {
     playBtn.disabled = false;
   }
